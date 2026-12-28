@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>LOR Drafting Tool — Jamia Hamdard</title>
+<style>
+  * { box-sizing: border-box; }
+  body { display:flex; font-family:'Times New Roman', Georgia, serif; margin:0; background:#eef1f5; min-height:100vh; }
+  .panel { padding:20px; height:100vh; overflow-y:auto; }
+  .left-panel { width:38%; border-right:1px solid #ccc; background:#fff; }
+  .right-panel { width:62%; background:#f4f6f9; }
+  label { display:block; margin-top:10px; font-weight:bold; font-size:13px; color:#222; }
+  input, textarea { width:100%; padding:7px; margin-top:4px; border:1px solid #bbb; border-radius:3px; font-family:inherit; font-size:13px; }
+  textarea { resize:vertical; }
+  button { width:100%; padding:10px; margin-top:8px; cursor:pointer; font-weight:bold; font-size:13px; border:none; border-radius:4px; background:#1a3a6b; color:#fff; }
+  button:hover { opacity:0.9; }
+  button:disabled { opacity:0.5; cursor:not-allowed; }
+  .btn-row { display:flex; gap:8px; }
+  .btn-row button { flex:1; }
+  h2 { border-bottom:1px solid #ddd; padding-bottom:6px; margin-top:0; }
+  .small { font-size:11px; color:#555; line-height:1.4; }
+  .status { margin-top:10px; font-size:12px; padding:8px; border-radius:4px; display:none; }
+  .status.ok { background:#e8f5e9; color:#2e7d32; display:block; }
+  .status.err { background:#ffebee; color:#c62828; display:block; }
+
+  #lorPaper {
+    width:210mm; min-height:297mm; background:#fff; margin:0 auto 20px;
+    padding:12mm 16mm 20mm; position:relative; box-shadow:0 0 8px rgba(0,0,0,.15);
+    font-size:12pt; line-height:1.5; color:#111; overflow:hidden;
+  }
+  #lorPaper .watermark {
+    position:absolute; top:50%; left:50%; width:130mm; height:130mm;
+    transform:translate(-50%,-50%); background-repeat:no-repeat;
+    background-position:center; background-size:contain; opacity:0.10;
+    z-index:0; pointer-events:none;
+  }
+  #lorPaper .content { position:relative; z-index:1; }
+  .lh { text-align:center; position:relative; z-index:2; }
+  .lh-banner { width:100%; height:auto; display:block; }
+  .lh-rule { border:0; border-top:1.2px solid #000; margin:6px 0 10px; }
+  #lorPaper .date { margin:6px 0 10px; text-align:right; font-weight:bold; }
+  #lorPaper p { margin:0 0 10px; text-align:justify; }
+  #lorPaper .subject { font-weight:bold; margin:12px 0; }
+  #lorPaper ul { margin:0 0 10px 20px; padding:0; }
+  #lorPaper li { margin-bottom:4px; text-align:justify; }
+  #lorPaper .sign-block { margin-top:24px; page-break-inside:avoid; }
+  #lorPaper .sign-block img { width:46mm; height:auto; display:block; margin-bottom:2px; }
+  #lorPaper .sign-block .name { font-weight:bold; }
+
+  @media (max-width:900px) {
+    body { flex-direction:column; }
+    .left-panel, .right-panel { width:100%; height:auto; }
+    #lorPaper { width:100%; padding:10mm; }
+  }
+</style>
+</head>
+<body>
+
+<div class="panel left-panel">
+  <h2>Student Input</h2>
+
+  <label>Student Name</label>
+  <input id="studentName" value="Maaz Ahmad Khan" />
+  <label>Enrollment No.</label>
+  <input id="enrollment" value="2022-310-95" />
+  <label>Programme Applied For</label>
+  <input id="programme" value="Master of Science in Data Science and Engineering" />
+  <label>University / Committee</label>
+  <input id="targetUni" value="Hamad Bin Khalifa University (HBKU), Qatar" />
+  <label>Undergraduate Programme</label>
+  <input id="ugProgramme" value="Computer Science and Engineering" />
+  <label>CGPA</label>
+  <input id="cgpa" value="8.77/10" />
+  <label>Subjects taught by recommender (comma separated)</label>
+  <input id="subjects" value="Engineering Graphics, Basic Engineering Mechanics, Enterprise Resource Planning" />
+  <label>Date (on letter)</label>
+  <input id="letterDate" value="December 26, 2026" />
+  <label>Research / Projects / Internships (one per line)</label>
+  <textarea id="achievements" rows="5">Developed a SQL-based Data Warehouse using Medallion Architecture (Bronze, Silver, Gold layers).
+Participated in ICIDSSD-26 and presented on "Effect of E20 Fuel in Real-World Conditions".</textarea>
+  <label>Custom body paragraph (optional)</label>
+  <textarea id="customBody" rows="4" placeholder="Leave blank to auto-generate"></textarea>
+
+  <div class="btn-row">
+    <button onclick="renderPreview()">Refresh</button>
+    <button onclick="downloadPDF()">Download PDF</button>
+  </div>
+  <div class="btn-row">
+    <button onclick="sendViaServer()" id="sendBtn" style="background:#2e7d32;">Send to Recommender</button>
+  </div>
+  <div class="btn-row">
+    <button onclick="sendGmail()" style="background:#555;">Open Gmail Draft</button>
+    <button onclick="copyMailBody()" style="background:#777;">Copy Mail Text</button>
+  </div>
+
+  <div id="status" class="status"></div>
+  <p class="small">Locked: letterhead, watermark, signature, recommender details.</p>
+</div>
+
+<div class="panel right-panel">
+  <h2>Live Preview</h2>
+  <div id="lorPaper">
+    <div class="watermark" id="watermark"></div>
+    <div class="content" id="lorContent"></div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const { jsPDF } = window.jspdf;
+
+/* ================= LOCKED RECOMMENDER CONFIG ================= */
+const RECOMMENDER = {
+  name: "Dr. Mohd. Shadab Alam",
+  title: "Assistant Professor",
+  dept: "Department of Computer Science and Engineering,",
+  school: "School of Engineering Sciences and Technology",
+  uni: "Jamia Hamdard, New Delhi",
+  mob: "Mob: 9015888330",
+  phone: "Phone No.: (+91) - 9015888330",
+  email: "Email ID: mshadabalam@jamiahamdard.ac.in",
+
+  signatureSrc: "assets/signature.jpg",
+  letterheadSrc: "assets/letterhead.png",
+  watermarkSrc: "assets/watermark.png"
+};
+
+/* ================= HELPERS ================= */
+function esc(s) {
+  return (s || "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+function val(id) { return document.getElementById(id).value; }
+
+/* ================= LOAD IMAGE SAFELY (works local + deployed) ================= */
+async function loadImageAsDataURL(src) {
+  if (!src) return null;
+
+  // Try fetch → FileReader (works on localhost & Vercel)
+  try {
+    const resp = await fetch(src);
+    if (resp.ok) {
+      const blob = await resp.blob();
+      return await new Promise((resolve) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => resolve(null);
+        fr.readAsDataURL(blob);
+      });
+    }
+  } catch (e) {
+    console.warn("fetch failed for", src, e);
+  }
+
+  // Fallback: Image → canvas
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        c.getContext("2d").drawImage(img, 0, 0);
+        resolve(c.toDataURL("image/png"));
+      } catch (err) {
+        console.warn("canvas taint, using raw src:", src);
+        resolve(src);
+      }
+    };
+    img.onerror = () => { console.warn("Could not load:", src); resolve(null); };
+    img.src = src;
+  });
+}
+
+let cachedAssets = { signature: null, letterhead: null, watermark: null };
+
+async function preloadAssets() {
+  cachedAssets.signature  = await loadImageAsDataURL(RECOMMENDER.signatureSrc);
+  cachedAssets.letterhead = await loadImageAsDataURL(RECOMMENDER.letterheadSrc);
+  cachedAssets.watermark  = await loadImageAsDataURL(RECOMMENDER.watermarkSrc);
+}
+
+/* ================= LETTERHEAD ================= */
+function letterheadHTML() {
+  const src = cachedAssets.letterhead || RECOMMENDER.letterheadSrc;
+  return `<div class="lh">
+    <img class="lh-banner" src="${src}" alt="Letterhead" onerror="this.style.display='none';"/>
+    <hr class="lh-rule"/>
+  </div>`;
+}
+
+/* ================= WATERMARK ================= */
+function setWatermark() {
+  const el = document.getElementById("watermark");
+  const img = new Image();
+  img.onload = () => { el.style.backgroundImage = `url("${RECOMMENDER.watermarkSrc}")`; };
+  img.onerror = () => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <circle cx="200" cy="200" r="190" fill="none" stroke="#1a3a6b" stroke-width="10"/>
+      <circle cx="200" cy="200" r="165" fill="none" stroke="#1a3a6b" stroke-width="4"/>
+      <text x="200" y="180" text-anchor="middle" font-family="Times New Roman"
+            font-size="44" font-weight="bold" fill="#1a3a6b">JAMIA</text>
+      <text x="200" y="230" text-anchor="middle" font-family="Times New Roman"
+            font-size="44" font-weight="bold" fill="#1a3a6b">HAMDARD</text>
+      <text x="200" y="268" text-anchor="middle" font-family="Times New Roman"
+            font-size="18" fill="#1a3a6b">NEW DELHI</text>
+    </svg>`;
+    el.style.backgroundImage = `url("data:image/svg+xml;base64,${btoa(svg)}")`;
+  };
+  img.src = RECOMMENDER.watermarkSrc;
+}
+
+/* ================= BODY BUILDER ================= */
+function buildBody(d) {
+  if (d.customBody.trim()) {
+    return d.customBody.trim().split("\n").filter(p=>p.trim()).map(p=>`<p>${esc(p)}</p>`).join("");
+  }
+  const achieve = d.achievements.split("\n").map(s=>s.trim()).filter(Boolean);
+  const achievHtml = achieve.map(a=>`<li>${esc(a)}</li>`).join("");
+  const subjList = d.subjects.split(",").map(s=>s.trim()).filter(Boolean);
+  const subjText = subjList.length
+    ? (subjList.length === 1 ? subjList[0]
+        : subjList.slice(0,-1).join(", ") + " and " + subjList[subjList.length-1])
+    : "various subjects";
+
+  return `
+    <p>To the Admissions Committee,<br/>${esc(d.targetUni)}</p>
+    <p class="subject">Subject: Letter of Recommendation for ${esc(d.studentName)}</p>
+    <p>It gives me great pleasure to recommend <strong>${esc(d.studentName)}</strong>
+       (Enrollment No.: ${esc(d.enrollment)}) for admission to the
+       ${esc(d.programme)} programme at ${esc(d.targetUni)}.</p>
+    <p>Having known ${esc(d.studentName)} during his undergraduate studies in
+       ${esc(d.ugProgramme)} at Jamia Hamdard, I have had the opportunity to observe
+       his development as a student and his growing interest in technology. What I
+       particularly appreciate about him is his willingness to learn beyond the
+       classroom and his effort to connect academic concepts with practical applications.
+       I taught him ${esc(subjText)}, which gave me a first-hand view of his
+       understanding of core engineering concepts.</p>
+    <p>Throughout his undergraduate journey, ${esc(d.studentName)} has maintained a
+       commendable academic record, securing a CGPA of ${esc(d.cgpa)}. He has developed
+       a sound understanding of computer science fundamentals and demonstrated an interest
+       in programming, logical reasoning, and solving technical problems.</p>
+    ${achievHtml ? `<p>His practical work reflects this interest:</p><ul>${achievHtml}</ul>` : ""}
+    <p>From my observation, ${esc(d.studentName)} is a sincere and motivated student who
+       is willing to put effort into improving his knowledge and abilities. He has shown
+       an interest in exploring emerging technologies and is keen to develop his skills
+       further.</p>
+    <p>The ${esc(d.programme)} programme at ${esc(d.targetUni)} would be an excellent
+       opportunity for him to build on this foundation. I am confident that he will
+       approach the programme with dedication and continue developing as a capable
+       professional in this field.</p>
+    <p>I am happy to recommend ${esc(d.studentName)} for admission to your esteemed
+       institution and wish him the very best in his future academic and professional
+       endeavours.</p>
+  `;
+}
+
+/* ================= RENDER PREVIEW ================= */
+function renderPreview() {
+  const d = {
+    studentName: val("studentName"),
+    enrollment: val("enrollment"),
+    programme: val("programme"),
+    targetUni: val("targetUni"),
+    ugProgramme: val("ugProgramme"),
+    cgpa: val("cgpa"),
+    subjects: val("subjects"),
+    letterDate: val("letterDate"),
+    achievements: val("achievements"),
+    customBody: val("customBody"),
+  };
+
+  document.getElementById("lorContent").innerHTML = `
+    ${letterheadHTML()}
+    <div class="date">${esc(d.letterDate)}</div>
+    ${buildBody(d)}
+    <div class="sign-block">
+      <img src="${cachedAssets.signature || RECOMMENDER.signatureSrc}" alt="Signature"
+           onerror="this.style.border='1px dashed red'; this.style.padding='10px';"/>
+      <div class="name">${RECOMMENDER.name}</div>
+      <div>${RECOMMENDER.title}</div>
+      <div>${RECOMMENDER.dept}</div>
+      <div>${RECOMMENDER.school}</div>
+      <div>${RECOMMENDER.uni}</div>
+      <div>${RECOMMENDER.mob}</div>
+      <div>${RECOMMENDER.phone}</div>
+      <div>${RECOMMENDER.email}</div>
+    </div>
+  `;
+}
+
+/* ================= PDF BUILDER ================= */
+async function buildPDF() {
+  await preloadAssets();
+  await renderPreview();
+
+  const d = {
+    studentName: val("studentName"),
+    enrollment: val("enrollment"),
+    programme: val("programme"),
+    targetUni: val("targetUni"),
+    ugProgramme: val("ugProgramme"),
+    cgpa: val("cgpa"),
+    subjects: val("subjects"),
+    letterDate: val("letterDate"),
+    achievements: val("achievements"),
+    customBody: val("customBody"),
+  };
+
+  const scale = 3;
+  const pageW = 210 * scale;
+  const pageH = 297 * scale;
+  const marginX = 20 * scale;
+  const contentWidth = pageW - 2 * marginX;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = pageW;
+  canvas.height = pageH;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, pageW, pageH);
+
+  let y = 15 * scale;
+
+  // 1. Watermark
+  if (cachedAssets.watermark) {
+    const wm = new Image();
+    wm.src = cachedAssets.watermark;
+    await new Promise(r => { wm.onload = r; wm.onerror = r; });
+    if (wm.width) {
+      const size = 120 * scale;
+      ctx.save();
+      ctx.globalAlpha = 0.08;
+      ctx.drawImage(wm, (pageW - size) / 2, (pageH - size) / 2, size, size);
+      ctx.restore();
+    }
+  }
+
+  // 2. Letterhead
+  if (cachedAssets.letterhead) {
+    const lh = new Image();
+    lh.src = cachedAssets.letterhead;
+    await new Promise(r => { lh.onload = r; lh.onerror = r; });
+    if (lh.width) {
+      const ratio = lh.height / lh.width;
+      const h = contentWidth * ratio;
+      ctx.drawImage(lh, marginX, y, contentWidth, h);
+      y += h + 6 * scale;
+      ctx.beginPath();
+      ctx.moveTo(marginX, y);
+      ctx.lineTo(pageW - marginX, y);
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = "#000";
+      ctx.stroke();
+      y += 10 * scale;
+    }
+  }
+
+  // 3. Date
+  ctx.font = `bold ${12 * scale}px "Times New Roman", serif`;
+  ctx.fillStyle = "#000";
+  ctx.textAlign = "right";
+  ctx.fillText(d.letterDate, pageW - marginX, y);
+  y += 20 * scale;
+
+  // 4. Body
+  ctx.textAlign = "left";
+  ctx.font = `${12 * scale}px "Times New Roman", serif`;
+  const lineHeight = 16 * scale;
+
+  const wrapText = (text, maxW) => {
+    const words = text.split(" ");
+    let line = "", lines = [];
+    for (const w of words) {
+      const test = line + w + " ";
+      if (ctx.measureText(test).width > maxW && line) {
+        lines.push(line.trim());
+        line = w + " ";
+      } else {
+        line = test;
+      }
+    }
+    if (line.trim()) lines.push(line.trim());
+    return lines;
+  };
+
+  const tempDiv = document.createElement("div");
+  tempDiv.innerHTML = buildBody(d);
+  const plainText = tempDiv.innerText.trim();
+  const paragraphs = plainText.split(/\n+/).map(p => p.trim()).filter(Boolean);
+
+  for (const para of paragraphs) {
+    const lines = wrapText(para, contentWidth);
+    for (const line of lines) {
+      ctx.fillText(line, marginX, y);
+      y += lineHeight;
+    }
+    y += 6 * scale;
+  }
+
+  // 5. Signature block
+  y += 10 * scale;
+  if (cachedAssets.signature) {
+    const sig = new Image();
+    sig.src = cachedAssets.signature;
+    await new Promise(r => { sig.onload = r; sig.onerror = r; });
+    if (sig.width) {
+      const sigW = 45 * scale;
+      const sigH = (sig.height / sig.width) * sigW;
+      ctx.drawImage(sig, marginX, y, sigW, sigH);
+      y += sigH + 4 * scale;
+    }
+  }
+
+  ctx.font = `bold ${12 * scale}px "Times New Roman", serif`;
+  ctx.fillText(RECOMMENDER.name, marginX, y);
+  y += lineHeight;
+  ctx.font = `${12 * scale}px "Times New Roman", serif`;
+  const details = [
+    RECOMMENDER.title, RECOMMENDER.dept, RECOMMENDER.school,
+    RECOMMENDER.uni, RECOMMENDER.mob, RECOMMENDER.phone, RECOMMENDER.email
+  ];
+  for (const line of details) {
+    ctx.fillText(line, marginX, y);
+    y += lineHeight;
+  }
+
+  // 6. Export
+  const imgData = canvas.toDataURL("image/jpeg", 0.95);
+  const pdf = new jsPDF("p", "mm", "a4");
+  pdf.addImage(imgData, "JPEG", 0, 0, 210, 297);
+
+  return {
+    pdf,
+    filename: `LOR_${d.studentName.replace(/\s+/g,"_")}_${d.enrollment}.pdf`
+  };
+}
+
+/* ================= DOWNLOAD ================= */
+async function downloadPDF() {
+  const btn = [...document.querySelectorAll("button")].find(b => b.textContent.includes("Download PDF"));
+  const originalText = btn ? btn.textContent : "Download PDF";
+  if (btn) { btn.disabled = true; btn.textContent = "Generating..."; }
+
+  try {
+    const { pdf, filename } = await buildPDF();
+    pdf.save(filename);
+    showStatus("✅ PDF downloaded: " + filename, true);
+  } catch (err) {
+    console.error("PDF error:", err);
+    showStatus("❌ PDF failed: " + err.message, false);
+    alert("PDF failed: " + err.message + "\n\nYe local file:// par kabhi kabhi hota hai — Vercel par test karein ya local server (python -m http.server) chalayein.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = originalText; }
+  }
+}
+
+/* ================= STATUS ================= */
+function showStatus(msg, ok=true) {
+  const s = document.getElementById("status");
+  s.textContent = msg;
+  s.className = "status " + (ok ? "ok" : "err");
+  setTimeout(()=>{ s.className="status"; }, 6000);
+}
+
+/* ================= SERVERLESS SEND ================= */
+async function sendViaServer() {
+  const btn = document.getElementById("sendBtn");
+  btn.disabled = true;
+  btn.textContent = "Sending...";
+  try {
+    const { pdf } = await buildPDF();
+    const pdfBase64 = pdf.output("datauristring");
+    const resp = await fetch("/api/send-lor", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: val("studentName"),
+        enrollment: val("enrollment"),
+        programme: val("programme"),
+        targetUni: val("targetUni"),
+        pdfBase64
+      })
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || "Send failed");
+    showStatus("✅ LOR sent successfully with PDF attached!", true);
+  } catch (err) {
+    console.error(err);
+    showStatus("❌ " + (err.message || "Failed. Use Gmail Draft instead."), false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Send to Recommender";
+  }
+}
+
+/* ================= GMAIL FALLBACK ================= */
+function mailSubject() { return `LOR Request — ${val("studentName")} (${val("enrollment")})`; }
+function mailBody() {
+  return `Dear Sir,
+
+Please find attached the Letter of Recommendation draft for ${val("studentName")} (Enrollment No.: ${val("enrollment")}) for admission to the ${val("programme")} at ${val("targetUni")}.
+
+Kindly review the draft and, if found satisfactory, approve it for upload to the university's LOR section. Please note that the university requires the LOR to be uploaded within the stipulated deadline mentioned in the application portal.
+
+Regards,
+${val("studentName")}`;
+}
+function sendGmail() {
+  const url = "https://mail.google.com/mail/?view=cm&fs=1"
+    + "&to=" + encodeURIComponent("mshadabalam@jamiahamdard.ac.in")
+    + "&su=" + encodeURIComponent(mailSubject())
+    + "&body=" + encodeURIComponent(mailBody());
+  window.open(url, "_blank");
+  downloadPDF();
+}
+function copyMailBody() {
+  navigator.clipboard.writeText(mailBody()).then(()=>showStatus("Mail text copied.", true));
+}
+
+/* ================= INIT ================= */
+window.onload = async () => {
+  await preloadAssets();
+  setWatermark();
+  document.querySelectorAll("input, textarea").forEach(el => el.addEventListener("input", renderPreview));
+  renderPreview();
+};
+</script>
+</body>
+</html>
